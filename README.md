@@ -84,7 +84,7 @@ over in silence, or what shows only once a clock tree is built. The hierarchy is
 - **Constants are followed** through the cells' Liberty functions: a clock tied behind an AND gate is tied.
 - **Clocks** are those of the SDC. Without one, the roots of the clock pins are taken for clocks, and `NO-CLOCK` is not judged; the report says so.
 - **It says what it read:** cells, registers, clock gates, clocks, a declared clock that is not in the netlist, cells of unknown type. A netlist with no known cell is *not checked*, and fails `--fail-on-violation`.
-- **Accepting a finding:** a block in the waiver file with `waive: structure`, `check:` (the code), `object:` (the name reported) and `reason:`. One that matches nothing any more is reported as stale.
+- **Accepting a finding:** a block in the waiver file with `waive: structure`, `check:` (the code), `object:` (the name reported) or `cell:` (its library cell, for names that change with every synthesis), and `reason:`. With `count:` it holds for exactly that many. One that matches nothing any more is reported as stale.
 
 It does not judge whether logic in a clock path can glitch, and a loop through a transparent latch is not reported.
 

@@ -117,7 +117,7 @@ fn render_waived(o: &waive::WaiveOutcome, set: &waive::WaiverSet) -> String {
         // A waiver matching nothing is a claim about a design that no longer exists. Left
         // unreported it stays in the file forever, and the file stops being read.
         s.push_str(&format!(
-            "  note: {} waiver(s) matched nothing (fixed, or the design moved):\n",
+            "  note: {} waiver(s) matched nothing, or not the count they state (fixed, or the design moved):\n",
             o.stale.len()
         ));
         for i in o.stale.iter().take(20) {
@@ -888,7 +888,7 @@ fn render_structure_json(r: &structure::StructureReport, o: &waive::WaiveOutcome
     s.push_str(&format!("  \"read_notes\": {},\n  \"items\": [\n", c.read_notes.as_deref().map_or("null".to_string(), jstr)));
     for (i, f) in r.findings.iter().enumerate() {
         let comma = if i + 1 < r.findings.len() { "," } else { "" };
-        s.push_str(&format!("    {{\"check\": \"{}\", \"object\": {}, \"detail\": {}}}{comma}\n", f.code.name(), jstr(&f.object), jstr(&f.detail)));
+        s.push_str(&format!("    {{\"check\": \"{}\", \"object\": {}, \"cell\": {}, \"detail\": {}}}{comma}\n", f.code.name(), jstr(&f.object), jstr(&f.cell), jstr(&f.detail)));
     }
     s.push_str("  ]\n}\n");
     s

@@ -29,7 +29,9 @@
 //! permanent hole nobody can re-argue, so the parser refuses it rather than accepting a blank.
 //!
 //! `waive: structure` accepts a finding of the `structure` command: `check:` is its code and
-//! `object:` the name it reports, both required (`object: *` for every one of that code).
+//! `object:` the name it reports, or `cell:` the library cell of the instance, for names that
+//! change with every synthesis. `count:` is how many it accepts; with any other number the waiver
+//! does not apply, and is reported with the stale ones.
 //!
 //! `from` / `to` / `from_clock` / `to_clock` default to `*` and accept `*` (anything) or a
 //! trailing `prefix*`. They are patterns because a hierarchical design waives by subtree; they
@@ -92,6 +94,8 @@ pub struct Waiver {
     pub expires: Option<String>,
     /// Days since the epoch, for comparison.
     expires_days: Option<i64>,
+    /// For `structure`: how many findings it accepts. Any other number, and it does not apply.
+    pub count: Option<usize>,
     /// Line the block starts on — a waiver is reviewed in a file, so diagnostics name the line.
     pub line: usize,
 }
@@ -257,21 +261,27 @@ fn build(block: &[(String, String, usize)]) -> Result<Waiver, WaiveError> {
         if !crate::structure::Code::ALL.iter().any(|c| c.name() == check) {
             return Err(WaiveError(format!("line {line}: 'waive: structure' needs 'check:' with one of the codes of `structure`, got {check:?}")));
         }
-        if get("object").is_none_or(|o| o.is_empty()) {
-            return Err(WaiveError(format!("line {line}: 'waive: structure' needs an 'object:' (`*` for every one)")));
+        if ["object", "cell"].iter().all(|k| get(k).is_none_or(|o| o.is_empty())) {
+            return Err(WaiveError(format!("line {line}: 'waive: structure' needs an 'object:' or a 'cell:' (`*` for every one)")));
         }
         (check, pat("object"))
     } else {
         (pat("from"), pat("to"))
     };
+    let count = match get("count") {
+        Some(n) if kind == WaiveKind::Structure => Some(n.parse().map_err(|_| WaiveError(format!("line {line}: 'count' must be a number, got {n:?}")))?),
+        Some(_) => return Err(WaiveError(format!("line {line}: 'count' is read with 'waive: structure' only"))),
+        None => None,
+    };
     Ok(Waiver {
         kind,
         from,
         to,
-        from_clock: pat("from_clock"),
+        from_clock: pat(if kind == WaiveKind::Structure { "cell" } else { "from_clock" }),
         to_clock: pat("to_clock"),
         reason,
         approver: get("approver").filter(|s| !s.is_empty()),
+        count,
         expires,
         expires_days,
         line,
@@ -424,8 +434,15 @@ pub fn apply_rdc(report: &mut RdcReport, set: &WaiverSet, today: i64) -> WaiveOu
 pub fn apply_structure(report: &mut crate::structure::StructureReport, set: &WaiverSet, today: i64) -> WaiveOutcome {
     let mut out = WaiveOutcome::default();
     let mut hits: Vec<usize> = Vec::new();
+    // a waiver with a count holds for exactly that many: one more cell of the same kind and all come back
+    let covers = |w: &Waiver, f: &crate::structure::Finding| w.matches(WaiveKind::Structure, f.code.name(), &f.object, &f.cell, "");
+    let wrong: Vec<bool> = set
+        .waivers
+        .iter()
+        .map(|w| w.count.is_some_and(|n| n != report.findings.iter().filter(|f| covers(w, f)).count()))
+        .collect();
     report.findings.retain(|f| {
-        let Some(i) = set.find(WaiveKind::Structure, f.code.name(), &f.object, "", "", today) else {
+        let Some(i) = (0..set.waivers.len()).find(|i| !wrong[*i] && !set.waivers[*i].lapsed(today) && covers(&set.waivers[*i], f)) else {
             return true;
         };
         hits.push(i);

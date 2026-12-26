@@ -98,6 +98,9 @@ pub struct Finding {
     pub code: Code,
     /// The cell, net, pin or port: what a waiver names.
     pub object: String,
+    /// The library cell of the instance named, where there is one: what a waiver can name when
+    /// synthesis gives instances new names every time.
+    pub cell: String,
     pub detail: String,
 }
 
@@ -436,7 +439,7 @@ impl Buses {
             if worst > 0 {
                 detail += &format!(", up to {worst} cell(s) of logic");
             }
-            out.push(Finding { code, object, detail });
+            out.push(Finding { code, object, cell: String::new(), detail });
         }
     }
 }
@@ -451,7 +454,7 @@ pub fn analyze(nl: &Netlist, flat: &FlattenReport, lib: &Lib, sdc: Option<&Sdc>)
     let g = g;
     let mut out: Vec<Finding> = Vec::new();
     let mut buses = Buses::default();
-    let mut add = |code: Code, object: String, detail: String| out.push(Finding { code, object, detail });
+    let mut add = |code: Code, object: String, detail: String| out.push(Finding { code, object, cell: String::new(), detail });
     let clocked = |i: usize| g.kinds[i].as_ref().filter(|k| !k.gate && !k.clock_pins.is_empty());
 
     // the netlist is whole
@@ -695,6 +698,11 @@ pub fn analyze(nl: &Netlist, flat: &FlattenReport, lib: &Lib, sdc: Option<&Sdc>)
         census.max_fanout_net = g.names[v].to_string();
     }
     buses.into_findings(&mut out);
+    let cells: HashMap<&str, &str> = nl.insts.iter().map(|i| (i.name.as_str(), i.cell.as_str())).collect();
+    for f in out.iter_mut().filter(|f| !matches!(f.code, Code::Unresolved | Code::NoDriver | Code::MultiDriver | Code::NoClock) && f.code < Code::IoThrough) {
+        let inst = cells.get(f.object.as_str()).or_else(|| cells.get(split_inst_pin(&f.object)?.0));
+        f.cell = inst.map(|c| c.to_string()).unwrap_or_default();
+    }
     out.sort_by(|a, b| (a.code, &a.object).cmp(&(b.code, &b.object)));
     Ok(StructureReport { census, findings: out })
 }

@@ -202,6 +202,11 @@ fn a_waiver_names_the_check_and_the_object() {
     assert_eq!(apply("waive: structure\ncheck: CLOCK-LOGIC\nobject: c1\nreason: chosen by hand\n"), (1, 0, 1, 0));
     assert_eq!(apply("waive: structure\ncheck: LOOP\nobject: *\nreason: r\n"), (1, 0, 1, 0));
     assert_eq!(apply("waive: structure\ncheck: CLOCK-LOGIC\nobject: *\nreason: r\nexpires: 2026-12-01\n"), (1, 0, 0, 1));
+    // by library cell, with the number expected
+    assert_eq!(apply("waive: structure\ncheck: CLOCK-LOGIC\ncell: and2\ncount: 1\nreason: r\n"), (0, 1, 0, 0));
+    assert_eq!(apply("waive: structure\ncheck: CLOCK-LOGIC\ncell: and2\ncount: 2\nreason: r\n"), (1, 0, 1, 0));
+    assert_eq!(apply("waive: structure\ncheck: CLOCK-LOGIC\ncell: or2\nreason: r\n"), (1, 0, 1, 0));
+    assert!(WaiverSet::parse("waive: crossing\ncount: 1\nreason: r\n").is_err());
     assert_eq!(apply("waive: any\nreason: crossings only\n"), (1, 0, 0, 0));
     assert!(WaiverSet::parse("waive: structure\nobject: c0\nreason: r\n").is_err());
     assert!(WaiverSet::parse("waive: structure\ncheck: TYPO\nobject: c0\nreason: r\n").is_err());
