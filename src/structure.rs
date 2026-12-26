@@ -499,7 +499,6 @@ pub fn analyze(nl: &Netlist, flat: &FlattenReport, lib: &Lib, sdc: Option<&Sdc>)
         .filter_map(|i| clocked(i).map(|k| (i, k)))
         .flat_map(|(i, k)| k.clock_pins.iter().filter_map(|p| g.net(i, p)).collect::<Vec<_>>())
         .collect();
-    let to_clock = g.backward(clock_pin_nets.iter().copied());
     let mut census = Census { clocks_declared: sdc.is_some(), read_notes: nl.health(), ..Census::default() };
     let mut source: BTreeMap<usize, String> = BTreeMap::new();
     if let Some(sdc) = sdc {
@@ -533,6 +532,8 @@ pub fn analyze(nl: &Netlist, flat: &FlattenReport, lib: &Lib, sdc: Option<&Sdc>)
         }
         census.clocks = source.values().cloned().collect();
     }
+    // a declared clock is a clock wherever it is declared: the path to a clock output too
+    let to_clock = g.backward(clock_pin_nets.iter().chain(source.keys()).copied());
     let mut clock: Vec<BTreeSet<&str>> = vec![BTreeSet::new(); g.nets.len()];
     let mut gated = vec![false; g.nets.len()];
     let mut todo: Vec<usize> = Vec::new();
@@ -634,7 +635,7 @@ pub fn analyze(nl: &Netlist, flat: &FlattenReport, lib: &Lib, sdc: Option<&Sdc>)
         if !to_clock[v] && !source.contains_key(&v) {
             continue;
         }
-        if g.nets[v].output {
+        if g.nets[v].output && !(census.clocks_declared && source.contains_key(&v)) {
             buses.add(Code::ClockToPort, g.names[v], 0);
         }
         for &(i, c) in &g.nets[v].loads {

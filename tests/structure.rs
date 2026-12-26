@@ -130,6 +130,12 @@ fn a_clock_used_as_data_is_reported_where_it_leaves() {
 fn a_clock_that_goes_out() {
     let got = planted(" buf c0 (.A(gck), .X(gb));", " buf c0 (.A(gck), .X(x));\n buf c1 (.A(x), .X(gb));");
     one(got, Code::ClockToPort, "x");
+    // a gate that makes a clock for outside: data, unless the clock is declared; then a clock path
+    let body = format!("{GOOD} and2 y (.A(clk), .B(a), .X(x));\n");
+    one(found(&body), Code::ClockAsData, "y/A");
+    let sdc = format!("{SDC}create_generated_clock -name out -source [get_ports clk] -divide_by 1 [get_ports x]\n");
+    let got = run_with(&body, Some(&sdc)).findings.into_iter().map(|f| (f.code, f.object)).collect();
+    one(got, Code::ClockLogic, "y");
 }
 
 #[test]
