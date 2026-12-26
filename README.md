@@ -67,6 +67,27 @@ the flop census for exactly that reason.
 
 Use it as an early structural lint that costs nothing to run in CI, not as RDC sign-off.
 
+## The netlist itself (`structure`)
+
+`vyges-cdc structure NETLIST --lib L.lib [--lib MACRO.lib ...] [--sdc S.sdc]` looks for what a timer passes
+over in silence, or what shows only once a clock tree is built. The hierarchy is flattened first.
+
+| Codes | What |
+|---|---|
+| `UNRESOLVED`, `NO-DRIVER`, `MULTI-DRIVER`, `OPEN-PIN`, `LOOP` | the netlist is not whole, or gates feed themselves |
+| `CLOCK-OPEN`, `CLOCK-TIED`, `NO-CLOCK` | registers that never work: such a register has no timing path, so a timing report does not mention it |
+| `CLOCK-AS-DATA`, `CLOCK-TO-PORT` | a clock that leaves the clock network, reported at the pin where it leaves |
+| `GATE-NEVER`, `GATE-ALWAYS`, `GATE-OPEN`, `GATE-NO-TEST` | clock gates tied shut, tied open, with an enable from nowhere, or closed to the tester |
+| `CLOCK-LOGIC` | a cell in a clock path that is no buffer, inverter or clock gate: accept the ones chosen by hand, and a new one shows |
+| `IO-THROUGH`, `IO-IN-LOGIC`, `IO-OUT-LOGIC` | ports without a register between inside and outside, one line per bus |
+
+- **Constants are followed** through the cells' Liberty functions: a clock tied behind an AND gate is tied.
+- **Clocks** are those of the SDC. Without one, the roots of the clock pins are taken for clocks, and `NO-CLOCK` is not judged; the report says so.
+- **It says what it read:** cells, registers, clock gates, clocks, a declared clock that is not in the netlist, cells of unknown type. A netlist with no known cell is *not checked*, and fails `--fail-on-violation`.
+- **Accepting a finding:** a block in the waiver file with `waive: structure`, `check:` (the code), `object:` (the name reported) and `reason:`. One that matches nothing any more is reported as stale.
+
+It does not judge whether logic in a clock path can glitch, and a loop through a transparent latch is not reported.
+
 ## Why this exists
 
 When a signal launched by a flop on one clock is captured by a flop on an

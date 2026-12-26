@@ -30,6 +30,7 @@ pub use vyges_loom::{liberty, names, netlist, sdc};
 
 pub mod cdc;
 pub mod rdc;
+pub mod structure;
 pub mod waive;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

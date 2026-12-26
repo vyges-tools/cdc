@@ -28,6 +28,9 @@
 //! `waive:` and `reason:` are required. A waiver with no reason is the thing that becomes a
 //! permanent hole nobody can re-argue, so the parser refuses it rather than accepting a blank.
 //!
+//! `waive: structure` accepts a finding of the `structure` command: `check:` is its code and
+//! `object:` the name it reports, both required (`object: *` for every one of that code).
+//!
 //! `from` / `to` / `from_clock` / `to_clock` default to `*` and accept `*` (anything) or a
 //! trailing `prefix*`. They are patterns because a hierarchical design waives by subtree; they
 //! are *reported with a match count* because a pattern that silently covers more than intended
@@ -54,8 +57,11 @@ pub enum WaiveKind {
     Crossing,
     /// A multi-bit bus crossing.
     MultiBit,
-    /// Either.
+    /// Either crossing. Not a structural finding: a waiver that names no check would cover
+    /// every one of them.
     Any,
+    /// A finding of `structure`: `check:` is its code, `object:` what it names.
+    Structure,
 }
 
 impl WaiveKind {
@@ -64,11 +70,12 @@ impl WaiveKind {
             "crossing" => Some(WaiveKind::Crossing),
             "multibit" => Some(WaiveKind::MultiBit),
             "any" => Some(WaiveKind::Any),
+            "structure" => Some(WaiveKind::Structure),
             _ => None,
         }
     }
     fn covers(self, other: WaiveKind) -> bool {
-        self == WaiveKind::Any || self == other
+        self == other || (self == WaiveKind::Any && other != WaiveKind::Structure)
     }
 }
 
@@ -218,7 +225,7 @@ fn build(block: &[(String, String, usize)]) -> Result<Waiver, WaiveError> {
     };
     let kind = get("waive").ok_or_else(|| {
         WaiveError(format!(
-            "line {line}: a waiver needs 'waive: crossing|multibit|any'"
+            "line {line}: a waiver needs 'waive: crossing|multibit|any|structure'"
         ))
     })?;
     let kind = WaiveKind::parse(&kind)
@@ -244,10 +251,23 @@ fn build(block: &[(String, String, usize)]) -> Result<Waiver, WaiveError> {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "*".to_string())
     };
+    // a structural finding has two names of its own, held where a crossing holds its ends
+    let (from, to) = if kind == WaiveKind::Structure {
+        let check = get("check").unwrap_or_default();
+        if !crate::structure::Code::ALL.iter().any(|c| c.name() == check) {
+            return Err(WaiveError(format!("line {line}: 'waive: structure' needs 'check:' with one of the codes of `structure`, got {check:?}")));
+        }
+        if get("object").is_none_or(|o| o.is_empty()) {
+            return Err(WaiveError(format!("line {line}: 'waive: structure' needs an 'object:' (`*` for every one)")));
+        }
+        (check, pat("object"))
+    } else {
+        (pat("from"), pat("to"))
+    };
     Ok(Waiver {
         kind,
-        from: pat("from"),
-        to: pat("to"),
+        from,
+        to,
         from_clock: pat("from_clock"),
         to_clock: pat("to_clock"),
         reason,
@@ -358,6 +378,7 @@ pub fn apply(report: &mut CdcReport, set: &WaiverSet, today: i64) -> WaiveOutcom
         }
     });
     set.finish(&hits, today, &mut out);
+    out.stale.retain(|i| set.waivers[*i].kind != WaiveKind::Structure);
     out
 }
 
@@ -395,6 +416,29 @@ pub fn apply_rdc(report: &mut RdcReport, set: &WaiverSet, today: i64) -> WaiveOu
         }
     });
     set.finish(&hits, today, &mut out);
+    out.stale.retain(|i| set.waivers[*i].kind != WaiveKind::Structure);
+    out
+}
+
+/// The same, for a structural report.
+pub fn apply_structure(report: &mut crate::structure::StructureReport, set: &WaiverSet, today: i64) -> WaiveOutcome {
+    let mut out = WaiveOutcome::default();
+    let mut hits: Vec<usize> = Vec::new();
+    report.findings.retain(|f| {
+        let Some(i) = set.find(WaiveKind::Structure, f.code.name(), &f.object, "", "", today) else {
+            return true;
+        };
+        hits.push(i);
+        out.waived.push(Waived {
+            what: format!("{} {} ({})", f.code.name(), f.object, f.detail),
+            reason: set.waivers[i].reason.clone(),
+            waiver_line: set.waivers[i].line,
+        });
+        false
+    });
+    // a file may serve `check` and `structure`: only the waivers of this kind can be stale here
+    set.finish(&hits, today, &mut out);
+    out.stale.retain(|i| set.waivers[*i].kind == WaiveKind::Structure);
     out
 }
 

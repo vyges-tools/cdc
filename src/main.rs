@@ -10,6 +10,7 @@ use std::process::exit;
 
 use vyges_cdc::cdc::{self, CdcReport};
 use vyges_cdc::rdc;
+use vyges_cdc::structure;
 use vyges_cdc::waive;
 use vyges_cdc::{liberty::Lib, netlist, sdc::Sdc};
 
@@ -20,11 +21,18 @@ usage:
   vyges loom cdc check NETLIST --lib L.lib --sdc S.sdc [--rtl [--ranges R.json]] [-o OUT] [--json]
                        [--fail-on-violation]
   vyges loom cdc rdc   NETLIST --lib L.lib           [--rtl] [-o OUT] [--json] [--fail-on-violation]
+  vyges loom cdc structure NETLIST --lib L.lib [--lib MACRO.lib ...] [--sdc S.sdc] [-o OUT] [--json]
+                       [--waivers FILE] [--fail-on-violation]
 
 `check` finds CLOCK-domain crossings; `rdc` finds RESET-domain crossings — a flop
 asynchronously reset by one reset feeding a flop reset by another. A single-clock design is
 CDC-clean by construction and can still fail `rdc`, so they are separate reports. `rdc` needs
 no SDC: reset domains are structural, traced from the Liberty ff group's clear/preset pins.
+
+`structure` checks the netlist itself, hierarchy flattened: cells and nets that are not whole,
+loops of gates, registers with a tied or missing clock, clocks used as data, clock gates tied
+open or shut, logic in clock paths, and ports without a register between inside and outside.
+Without --sdc the clocks are taken from the clock pins and a missing clock is not judged.
 
 flags:
   --lib FILE            Liberty (identifies flops + clock/data/reset pins) — required
@@ -708,6 +716,9 @@ pub fn main() {
         println!("vyges-cdc {}", vyges_cdc::VERSION);
         return;
     }
+    if args[0] == "structure" {
+        return structure_main(&args);
+    }
     if args[0] != "check" && args[0] != "rdc" {
         eprintln!("error: unknown command {:?}\n{USAGE}", args[0]);
         exit(2);
@@ -816,6 +827,132 @@ pub fn main() {
     if (flagged("--fail-on-violation") && unsync > 0)
         || (flagged("--fail-on-multibit") && multibit > 0)
     {
+        exit(3);
+    }
+}
+
+fn render_structure_text(r: &structure::StructureReport) -> String {
+    let c = &r.census;
+    let mut s = format!(
+        "vyges-cdc (structure) — {} cell(s), {} net(s), {} register(s) ({} behind a clock gate), {} clock gate(s), {} clock(s), {} finding(s)\n",
+        c.cells, c.nets, c.registers, c.gated_registers, c.clock_gates, c.clocks.len(), r.findings.len()
+    );
+    s.push_str(&format!("  recorded: largest fan-out {} ({}), longest chain {} cell(s)\n", c.max_fanout, c.max_fanout_net, c.depth));
+    s.push_str(&format!("  clocks{}: {}\n", if c.clocks_declared { "" } else { " (no --sdc: taken from the clock pins, NO-CLOCK not judged)" }, c.clocks.join(", ")));
+    for n in &c.clocks_not_found {
+        s.push_str(&format!("  [warn] declared clock not in the netlist, nothing traced from it: {n}\n"));
+    }
+    if c.unknown_cells > 0 {
+        s.push_str(&format!("  [warn] {} cell(s) of unknown type: the nets on them are not judged\n", c.unknown_cells));
+    }
+    if c.gates_unmarked > 0 {
+        s.push_str(&format!("  [warn] {} clock gate(s) whose library marks no enable pin: GATE-* not judged on them\n", c.gates_unmarked));
+    }
+    if let Some(n) = &c.read_notes {
+        s.push_str(&format!("  [warn] reading the netlist: {n}\n"));
+    }
+    if !r.checked() {
+        s.push_str("  nothing was checked: no cell of this netlist is in the library.\n");
+    } else if r.findings.is_empty() {
+        s.push_str("  no findings.\n");
+    }
+    for code in structure::Code::ALL {
+        let of: Vec<_> = r.findings.iter().filter(|f| f.code == code).collect();
+        if of.is_empty() {
+            continue;
+        }
+        s.push_str(&format!("  {} ({}): {}\n", code.name(), of.len(), code.meaning()));
+        for f in of.iter().take(50) {
+            s.push_str(&format!("    {}   {}\n", f.object, f.detail));
+        }
+        if of.len() > 50 {
+            s.push_str(&format!("    … and {} more (all of them with --json)\n", of.len() - 50));
+        }
+    }
+    s
+}
+
+fn render_structure_json(r: &structure::StructureReport, o: &waive::WaiveOutcome) -> String {
+    let c = &r.census;
+    let mut s = String::from("{\n");
+    s.push_str(&format!("  \"checked\": {},\n  \"findings\": {},\n", r.checked(), r.findings.len()));
+    for (k, v) in [
+        ("cells", c.cells), ("unknown_cells", c.unknown_cells), ("nets", c.nets), ("registers", c.registers),
+        ("gated_registers", c.gated_registers), ("clock_gates", c.clock_gates), ("clock_gates_not_judged", c.gates_unmarked),
+        ("max_fanout", c.max_fanout), ("longest_chain", c.depth), ("waived", o.waived.len()),
+        ("waivers_lapsed", o.lapsed.len()), ("waivers_stale", o.stale.len()),
+    ] {
+        s.push_str(&format!("  \"{k}\": {v},\n"));
+    }
+    s.push_str(&format!("  \"clocks_declared\": {},\n  \"clocks\": [{}],\n  \"clocks_not_found\": [{}],\n", c.clocks_declared, jlist(&c.clocks), jlist(&c.clocks_not_found)));
+    s.push_str(&format!("  \"read_notes\": {},\n  \"items\": [\n", c.read_notes.as_deref().map_or("null".to_string(), jstr)));
+    for (i, f) in r.findings.iter().enumerate() {
+        let comma = if i + 1 < r.findings.len() { "," } else { "" };
+        s.push_str(&format!("    {{\"check\": \"{}\", \"object\": {}, \"detail\": {}}}{comma}\n", f.code.name(), jstr(&f.object), jstr(&f.detail)));
+    }
+    s.push_str("  ]\n}\n");
+    s
+}
+
+/// `structure`: the netlist's own checks. Exit 3 with --fail-on-violation on any finding, and on a
+/// run that checked nothing.
+fn structure_main(args: &[String]) {
+    use vyges_events::{emit, Event, Severity};
+    let Some(net) = args.get(1).filter(|a| !a.starts_with('-')) else {
+        eprintln!("error: `structure` needs a NETLIST path\n{USAGE}");
+        exit(2);
+    };
+    let libs: Vec<&String> = args.windows(2).filter(|w| w[0] == "--lib").map(|w| &w[1]).collect();
+    if libs.is_empty() {
+        eprintln!("error: needs --lib\n{USAGE}");
+        exit(2);
+    }
+    let mut lib = Lib::default();
+    for p in libs {
+        lib.merge(Lib::load(p).unwrap_or_else(|e| die(&format!("{p}: {e}"))));
+    }
+    let opts = netlist::FlattenOptions { library_cells: Some(lib.cells.keys().cloned().collect()), ..Default::default() };
+    let (nl, flat) = netlist::load_flat(net, &opts).unwrap_or_else(|e| die(&format!("{net}: {e}")));
+    let sdc = opt(args, "--sdc").map(|p| Sdc::load(&p).unwrap_or_else(|e| die(&format!("{p}: {e}"))));
+    let waivers = match opt(args, "--waivers") {
+        Some(p) => waive::WaiverSet::load(&p).unwrap_or_else(|e| die(&e.to_string())),
+        None => waive::WaiverSet::default(),
+    };
+    let as_of = match opt(args, "--as-of") {
+        Some(d) => waive::parse_date(&d).unwrap_or_else(|| die(&format!("--as-of must be YYYY-MM-DD, got {d:?}"))),
+        None => waive::today(),
+    };
+    let mut r = structure::analyze(&nl, &flat, &lib, sdc.as_ref()).unwrap_or_else(|e| die(&e));
+    let outcome = waive::apply_structure(&mut r, &waivers, as_of);
+    for f in &r.findings {
+        emit(
+            &Event::new("vyges-cdc", Severity::Warn, format!("{}: {} ({})", f.code.meaning(), f.object, f.detail))
+                .with_code(format!("NET-{}", f.code.name()))
+                .with_objects(vec![format!("object:{}", f.object)]),
+        );
+    }
+    emit_waive_events(&outcome, &waivers);
+    let ok = r.checked() && r.findings.is_empty();
+    emit(
+        &Event::new("vyges-cdc", if ok { Severity::Info } else { Severity::Warn },
+            format!("structure check complete: {} cell(s), {} register(s), {} finding(s)", r.census.cells, r.census.registers, r.findings.len()))
+        .with_code("NET-DONE"),
+    );
+    let json = args.iter().any(|a| a == "--json");
+    let out = opt(args, "-o");
+    let text = if json {
+        with_report_path(&render_structure_json(&r, &outcome), out.as_deref())
+    } else {
+        format!("{}{}", render_structure_text(&r), render_waived(&outcome, &waivers))
+    };
+    if let Some(p) = &out {
+        std::fs::write(p, &text).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        eprintln!("wrote {p}");
+    }
+    if json || out.is_none() {
+        print!("{text}");
+    }
+    if !ok && args.iter().any(|a| a == "--fail-on-violation") {
         exit(3);
     }
 }
