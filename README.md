@@ -32,7 +32,8 @@ vyges-cdc rdc netlist.v --lib sky130_fd_sc_hd__tt_025C_1v80.lib
 No SDC. SDC has `create_clock`; it has no `create_reset`, so a reset domain is **structural**:
 the net driving a flop's asynchronous reset pin, traced back through buffers and inverters to
 whatever originates it — a primary input, or the output of a reset synchronizer. Two flops
-share a domain when they trace to the same origin. Which pins are asynchronous resets comes
+share a domain when they trace to the same origin. A reset made by a gate from two origins is a
+domain of its own, reported as `a + b`. Which pins are asynchronous resets comes
 from the Liberty `ff` group's `clear`/`preset` expressions.
 
 A **synchronous** reset is deliberately not a reset domain: it arrives as data, is timed like

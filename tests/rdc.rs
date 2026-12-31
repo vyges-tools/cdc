@@ -195,3 +195,35 @@ fn the_flop_census_distinguishes_checked_from_unexaminable() {
     // 3 - 2 = 1 flop was actually eligible for reset-domain analysis, which is what the
     // report must be able to say.
 }
+
+/// `rst_a` alone and `rst_a` gated by `rst_b` are two domains, whichever pin of the gate has
+/// which reset: the mapper chooses the pins, so the answer may not depend on them.
+#[test]
+fn a_reset_made_by_a_gate_is_a_domain_of_its_own() {
+    for gate in ["(.A(rst_a), .B(rst_b), .X(both))", "(.B(rst_a), .A(rst_b), .X(both))"] {
+        let n = nl(&format!("\
+ and2 g {gate};\n\
+ buf rbuf (.A(both), .X(both_buf));\n\
+ dfrtp src (.CLK(clk), .D(din), .RESET_B(rst_a), .Q(mid));\n\
+ dfrtp dst (.CLK(clk), .D(mid), .RESET_B(both), .Q(q));\n\
+ dfrtp same (.CLK(clk), .D(q), .RESET_B(both_buf), .Q(dout));\n"));
+        let r = rdc::analyze(&n, &lib()).unwrap();
+        assert_eq!(r.domains, vec!["rst_a", "rst_a + rst_b"], "{gate}");
+        let found: Vec<_> = r.crossings.iter().map(|c| (&*c.from_flop, &*c.to_flop)).collect();
+        assert_eq!(found, vec![("src", "dst")], "{gate}");
+    }
+}
+
+#[test]
+fn a_reset_gated_by_a_constant_or_by_itself_keeps_its_domain() {
+    let n = nl("\
+ and2 g (.A(1'b1), .B(rst_a), .X(ga));\n\
+ and2 h (.A(rst_a), .B(ga), .X(gb));\n\
+ dfrtp src (.CLK(clk), .D(din), .RESET_B(rst_a), .Q(mid));\n\
+ dfrtp dst (.CLK(clk), .D(mid), .RESET_B(gb), .Q(q));\n\
+ dfrtp off (.CLK(clk), .D(q), .RESET_B(1'b1), .Q(dout));\n");
+    let r = rdc::analyze(&n, &lib()).unwrap();
+    assert_eq!(r.domains, vec!["rst_a"]);
+    assert!(r.crossings.is_empty(), "{:?}", r.crossings);
+    assert_eq!(r.unreset_flops, 1, "a reset tied off is no reset");
+}

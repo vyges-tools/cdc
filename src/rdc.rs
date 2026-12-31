@@ -14,7 +14,9 @@
 //! `create_reset`. So a flop's reset domain is the *net* driving its asynchronous reset pin,
 //! traced back through buffers and inverters to whatever originates it — a primary input, or
 //! the output of a reset synchronizer. Two flops share a domain when they trace to the same
-//! origin. That means the domain names here are net names rather than SDC names, and a design
+//! origins. A reset made by a gate from two origins is a domain of its own, `a + b`: either of
+//! them starts it, so it is neither's. (Until 2026-12-31 the gate's first pin decided. Which pin
+//! that is depends on the cell library, and a crossing seen on one was missing on another.) That means the domain names here are net names rather than SDC names, and a design
 //! with one reset has exactly one domain and no crossings.
 //!
 //! Which pins are asynchronous resets comes from the Liberty `ff` group's `clear`/`preset`
@@ -105,40 +107,43 @@ fn flop_data_q(lib: &Lib, cell: &str) -> Option<(Vec<String>, Vec<String>)> {
     Some((d, q))
 }
 
-/// Trace a reset net back through combinational cells to the net that originates it.
+/// Every net a reset comes from, back through combinational cells.
 ///
 /// Unlike the clock trace in `cdc.rs`, there is no declared list of sources to stop at, so
 /// this stops where the graph does: at a primary input, or at a flop output — which is what a
 /// reset synchronizer looks like from here, and is exactly the boundary that makes its output
-/// a domain of its own rather than part of the domain that feeds it.
-fn trace_reset(
+/// a domain of its own rather than part of the domain that feeds it. A constant is no origin:
+/// it never deasserts.
+fn reset_origins(
     net: &str,
     nd: &BTreeMap<String, Driver>,
     nl: &Netlist,
     lib: &Lib,
     seen: &mut BTreeSet<String>,
-) -> String {
-    if !seen.insert(net.to_string()) {
-        return net.to_string(); // combinational loop — stop where we are
+    out: &mut BTreeSet<String>,
+) {
+    if !seen.insert(net.to_string()) || is_constant(net) {
+        return;
     }
-    let Some(drv) = nd.get(net) else {
-        return net.to_string(); // undriven: the net itself is the origin
-    };
-    let Some(i) = drv.inst else {
-        return net.to_string(); // primary input — the origin
-    };
-    if drv.is_seq {
-        return net.to_string(); // a synchronized reset: its own domain
-    }
-    // A buffer or inverter passes the domain through; a gate that combines two resets is
-    // ambiguous, so take the first input deterministically and keep the traversal total.
-    let inst = &nl.insts[i];
-    for (pin, n) in &inst.conns {
-        if is_in(lib, &inst.cell, pin) {
-            return trace_reset(n, nd, nl, lib, seen);
+    let inst = match nd.get(net) {
+        Some(Driver { inst: Some(i), is_seq: false }) => &nl.insts[*i],
+        // undriven, a primary input, or a synchronized reset: the origin
+        _ => {
+            out.insert(net.to_string());
+            return;
         }
+    };
+    let mut inputs = inst.conns.iter().filter(|(pin, _)| is_in(lib, &inst.cell, pin)).peekable();
+    if inputs.peek().is_none() {
+        return; // a tie cell: a constant
     }
-    net.to_string()
+    for (_, n) in inputs {
+        reset_origins(n, nd, nl, lib, seen, out);
+    }
+}
+
+fn is_constant(net: &str) -> bool {
+    net.contains("'b") || net.contains("'h") || net.contains("'d")
 }
 
 /// Walk a data net's combinational cone back to launching flops.
@@ -203,6 +208,7 @@ pub fn analyze(nl: &Netlist, lib: &Lib) -> Result<RdcReport, String> {
 
     // domain per flop: the origin of whatever drives its async reset pin
     let mut flop_domain: BTreeMap<String, String> = BTreeMap::new();
+    let mut origins: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     let mut unreset_flops = 0usize;
     let mut seq_flops = 0usize;
     for inst in &nl.insts {
@@ -213,14 +219,16 @@ pub fn analyze(nl: &Netlist, lib: &Lib) -> Result<RdcReport, String> {
             continue;
         }
         seq_flops += 1;
-        let mut dom = None;
-        for rp in &cell.async_reset_pins {
-            if let Some(rn) = net_of(inst, rp) {
-                dom = Some(trace_reset(rn, &nd, nl, lib, &mut BTreeSet::new()));
-                break; // one domain per flop; a cell with both clear and preset tied to
-                       // different resets is rare and out of scope for v0
-            }
+        // Both pins of a cell with clear and preset count: either one can race.
+        let mut from = BTreeSet::new();
+        for rn in cell.async_reset_pins.iter().filter_map(|rp| net_of(inst, rp)) {
+            from.extend(origins.entry(rn).or_insert_with(|| {
+                let mut out = BTreeSet::new();
+                reset_origins(rn, &nd, nl, lib, &mut BTreeSet::new(), &mut out);
+                out
+            }).iter().cloned());
         }
+        let dom = (!from.is_empty()).then(|| from.into_iter().collect::<Vec<_>>().join(" + "));
         match dom {
             Some(d) => {
                 flop_domain.insert(inst.name.clone(), d);
